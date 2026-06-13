@@ -1,0 +1,205 @@
+<!doctype html>
+<html lang="ko">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no" />
+<title>Five Worlds, One Engine · 설정만 바꾸면 세계가 바뀐다</title>
+<!-- Recipe's good core kept (one scene + swappable config = many worlds; fog in one value;
+     per-world color grading; crossfade as a config tween). The "mirror-camera reflection" bait
+     is replaced by an in-shader fresnel+sky reflection — no second render. Custom water shader
+     (THREE.Water example module is fragile over CDN). Text stays in the DOM. -->
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Fraunces:ital,opsz,wght@0,9..144,300..600;1,9..144,500&family=Space+Mono:wght@400;700&display=swap" rel="stylesheet">
+<style>
+*{margin:0;padding:0;box-sizing:border-box}
+html,body{height:100%;overflow:hidden;background:#0a1018}
+body{font-family:'Fraunces',serif}
+#gl{position:fixed;inset:0;width:100vw;height:100vh;z-index:0;display:block}
+.ui{position:fixed;inset:0;z-index:2;pointer-events:none;display:flex;flex-direction:column;
+  align-items:center;justify-content:center;text-align:center;padding:0 7vw;color:#fff}
+.kick{font-family:'Space Mono',monospace;font-size:12px;letter-spacing:.42em;text-transform:uppercase;
+  margin-bottom:24px;opacity:.85;text-shadow:0 2px 20px rgba(0,0,0,.5)}
+h1{font-weight:300;font-size:clamp(44px,11vw,150px);line-height:.92;letter-spacing:-.035em;
+  text-shadow:0 4px 40px rgba(0,0,0,.45);transition:opacity .5s}
+h1 em{font-style:italic;font-weight:500}
+.sub{font-family:'Space Mono',monospace;font-size:12px;letter-spacing:.3em;text-transform:uppercase;
+  margin-top:28px;opacity:.8;text-shadow:0 2px 16px rgba(0,0,0,.5)}
+/* glass world-nav */
+.nav{position:fixed;bottom:30px;left:50%;transform:translateX(-50%);z-index:5;display:flex;gap:8px;
+  padding:8px;border-radius:100px;background:rgba(255,255,255,.10);border:1px solid rgba(255,255,255,.32);
+  backdrop-filter:blur(16px) saturate(150%);-webkit-backdrop-filter:blur(16px) saturate(150%);
+  box-shadow:0 10px 40px rgba(0,0,0,.3)}
+.nav button{pointer-events:auto;cursor:pointer;border:0;background:transparent;color:rgba(255,255,255,.7);
+  font-family:'Space Mono',monospace;font-size:11px;letter-spacing:.16em;text-transform:uppercase;
+  padding:9px 15px;border-radius:100px;transition:.3s}
+.nav button:hover{color:#fff;background:rgba(255,255,255,.12)}
+.nav button.on{color:#0a1018;background:#fff;box-shadow:0 0 18px rgba(255,255,255,.5)}
+.hud{position:fixed;z-index:5;font-family:'Space Mono',monospace;font-size:10px;letter-spacing:.3em;
+  text-transform:uppercase;color:rgba(255,255,255,.5)}
+.hud.tl{top:22px;left:24px}.hud.tr{top:22px;right:24px;text-align:right;opacity:.7}
+@media (prefers-reduced-motion:reduce){h1{transition:none}}
+</style>
+</head>
+<body>
+<canvas id="gl"></canvas>
+
+<div class="ui">
+  <div class="kick" id="kick">World 01 / Ocean</div>
+  <h1 id="title">차가운 <em>바다.</em></h1>
+  <div class="sub">같은 코드 · 설정만 교체</div>
+</div>
+<div class="hud tl">ONE ENGINE · CONFIG SWAP</div>
+<div class="hud tr">WATER · FRESNEL REFLECTION (NO 2ND RENDER)</div>
+
+<nav class="nav" id="nav"></nav>
+
+<script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
+<script>
+(function(){
+  const reduce=matchMedia('(prefers-reduced-motion:reduce)').matches;
+  const canvas=document.getElementById('gl');
+  const renderer=new THREE.WebGLRenderer({canvas,antialias:true});
+  const DPR=Math.min(devicePixelRatio||1,1.6); renderer.setPixelRatio(DPR); renderer.autoClear=false;
+
+  // ===== WORLD CONFIGS — same engine, swap these and the world changes =====
+  const WORLDS={
+    ocean :{name:'World 01 / Ocean', kick:'World 01 / Ocean', title:'차가운 <em>바다.</em>',
+      skyTop:[0.13,0.40,0.72], skyBot:[0.76,0.91,1.0], sun:[1.0,0.95,0.82], sunUV:[0.5,0.16],
+      wDeep:[0.02,0.14,0.30], wShallow:[0.42,0.74,0.93], fog:[0.76,0.91,1.0], fogD:0.030, exp:1.0},
+    valley:{name:'World 02 / Valley', kick:'World 02 / Valley', title:'따뜻한 <em>골짜기.</em>',
+      skyTop:[0.30,0.50,0.34], skyBot:[0.88,0.92,0.68], sun:[1.0,0.92,0.6], sunUV:[0.5,0.2],
+      wDeep:[0.05,0.22,0.13], wShallow:[0.52,0.80,0.50], fog:[0.86,0.90,0.66], fogD:0.052, exp:1.05},
+    dusk  :{name:'World 03 / Dusk', kick:'World 03 / Dusk', title:'타오르는 <em>노을.</em>',
+      skyTop:[0.24,0.11,0.40], skyBot:[1.0,0.55,0.40], sun:[1.0,0.6,0.34], sunUV:[0.5,0.1],
+      wDeep:[0.12,0.05,0.20], wShallow:[0.92,0.52,0.50], fog:[0.95,0.56,0.44], fogD:0.040, exp:1.0},
+    night :{name:'World 04 / Night', kick:'World 04 / Night', title:'고요한 <em>밤.</em>',
+      skyTop:[0.02,0.04,0.12], skyBot:[0.08,0.15,0.27], sun:[0.62,0.78,1.0], sunUV:[0.63,0.30],
+      wDeep:[0.01,0.03,0.07], wShallow:[0.10,0.22,0.42], fog:[0.07,0.13,0.24], fogD:0.050, exp:1.12},
+    aurora:{name:'World 05 / Aurora', kick:'World 05 / Aurora', title:'초록빛 <em>오로라.</em>',
+      skyTop:[0.02,0.07,0.14], skyBot:[0.10,0.52,0.46], sun:[0.40,1.0,0.70], sunUV:[0.40,0.52],
+      wDeep:[0.02,0.10,0.12], wShallow:[0.20,0.72,0.60], fog:[0.07,0.30,0.30], fogD:0.046, exp:1.12}
+  };
+
+  // live (current, tweened) config
+  function clone(o){return {skyTop:o.skyTop.slice(),skyBot:o.skyBot.slice(),sun:o.sun.slice(),
+    sunUV:o.sunUV.slice(),wDeep:o.wDeep.slice(),wShallow:o.wShallow.slice(),fog:o.fog.slice(),fogD:o.fogD,exp:o.exp};}
+  let cur=clone(WORLDS.ocean), from=clone(cur), to=clone(cur), tw=1, twT=0, DUR=1.4;
+
+  // ===== SKY (ortho fullscreen pre-pass) =====
+  const skyScene=new THREE.Scene(), skyCam=new THREE.OrthographicCamera(-1,1,1,-1,0,1);
+  const U={
+    skyTop:{value:new THREE.Color()}, skyBot:{value:new THREE.Color()}, sun:{value:new THREE.Color()},
+    sunUV:{value:new THREE.Vector2()}, wDeep:{value:new THREE.Color()}, wShallow:{value:new THREE.Color()},
+    fog:{value:new THREE.Color()}, fogD:{value:0.03}, uExp:{value:1.0}, iTime:{value:0}
+  };
+  const skyMat=new THREE.ShaderMaterial({depthTest:false,depthWrite:false,uniforms:U,
+    vertexShader:`varying vec2 vUv;void main(){vUv=uv;gl_Position=vec4(position,1.0);}`,
+    fragmentShader:`precision highp float;varying vec2 vUv;
+      uniform vec3 skyTop,skyBot,sun;uniform vec2 sunUV;uniform float uExp,iTime;
+      void main(){vec2 uv=vUv;
+        vec3 c=mix(skyBot,skyTop,smoothstep(0.0,1.0,uv.y));
+        float d=distance(vec2(uv.x,uv.y*1.0),sunUV);
+        c+=sun*exp(-d*6.0)*1.1;                 // sun/moon glow
+        c+=sun*exp(-d*1.6)*0.18;                // wide halo
+        c*=uExp; gl_FragColor=vec4(c,1.0);}`});
+  skyScene.add(new THREE.Mesh(new THREE.PlaneGeometry(2,2),skyMat));
+
+  // ===== WATER (perspective; animated normals + fresnel + faked sky reflection + sun glint + fog) =====
+  const scene=new THREE.Scene();
+  const camera=new THREE.PerspectiveCamera(55,1,0.1,500); camera.position.set(0,2.4,9);
+  const waterGeo=new THREE.PlaneGeometry(800,800,1,1);
+  const waterMat=new THREE.ShaderMaterial({uniforms:U,
+    vertexShader:`varying vec3 vW;
+      void main(){vec4 wp=modelMatrix*vec4(position,1.0);vW=wp.xyz;
+        gl_Position=projectionMatrix*viewMatrix*wp;}`,
+    fragmentShader:`precision highp float;varying vec3 vW;
+      uniform vec3 skyTop,skyBot,sun,wDeep,wShallow,fog;uniform float fogD,uExp,iTime;
+      // small wave normal from a few directional sines
+      vec3 waveN(vec2 p){
+        float t=iTime;
+        float h=sin(p.x*0.25+t*0.8)*0.5+sin(p.y*0.21-t*0.7)*0.5
+               +sin((p.x+p.y)*0.13+t*0.5)*0.7+sin((p.x-p.y)*0.31-t*1.1)*0.25;
+        float hx=cos(p.x*0.25+t*0.8)*0.25*0.5+cos((p.x+p.y)*0.13+t*0.5)*0.13*0.7+cos((p.x-p.y)*0.31-t*1.1)*0.31*0.25;
+        float hy=cos(p.y*0.21-t*0.7)*0.21*0.5+cos((p.x+p.y)*0.13+t*0.5)*0.13*0.7-cos((p.x-p.y)*0.31-t*1.1)*0.31*0.25;
+        return normalize(vec3(-hx,1.0,-hy));
+      }
+      void main(){
+        vec3 N=waveN(vW.xz);
+        vec3 V=normalize(cameraPosition-vW);
+        float fres=pow(clamp(1.0-max(dot(N,V),0.0),0.0,1.0),3.0);
+        // faked reflection: sky color by reflected vertical angle
+        vec3 R=reflect(-V,N);
+        vec3 refl=mix(skyBot,skyTop,clamp(R.y*0.9+0.1,0.0,1.0));
+        vec3 base=mix(wDeep,wShallow,fres*0.8);
+        vec3 col=mix(base,refl,clamp(fres*0.95,0.0,1.0));
+        // sun specular glint
+        vec3 L=normalize(vec3(0.0,0.5,-1.0));
+        float spec=pow(max(dot(reflect(-L,N),V),0.0),90.0);
+        col+=sun*spec*1.4;
+        // distance fog → meets sky at horizon (one value)
+        float dist=length(cameraPosition-vW);
+        float f=1.0-exp(-fogD*dist);
+        col=mix(col,fog,clamp(f,0.0,1.0));
+        col*=uExp;
+        gl_FragColor=vec4(col,1.0);
+      }`});
+  const water=new THREE.Mesh(waterGeo,waterMat); water.rotation.x=-Math.PI/2; scene.add(water);
+
+  function push(){
+    U.skyTop.value.setRGB(cur.skyTop[0],cur.skyTop[1],cur.skyTop[2]);
+    U.skyBot.value.setRGB(cur.skyBot[0],cur.skyBot[1],cur.skyBot[2]);
+    U.sun.value.setRGB(cur.sun[0],cur.sun[1],cur.sun[2]);
+    U.sunUV.value.set(cur.sunUV[0],cur.sunUV[1]);
+    U.wDeep.value.setRGB(cur.wDeep[0],cur.wDeep[1],cur.wDeep[2]);
+    U.wShallow.value.setRGB(cur.wShallow[0],cur.wShallow[1],cur.wShallow[2]);
+    U.fog.value.setRGB(cur.fog[0],cur.fog[1],cur.fog[2]);
+    U.fogD.value=cur.fogD; U.uExp.value=cur.exp;
+  }
+  push();
+
+  // ===== world swap = config crossfade (one state var) =====
+  function go(key){
+    const w=WORLDS[key]; from=clone(cur); to=clone(w); tw=0; twT=performance.now();
+    document.getElementById('kick').textContent=w.kick;
+    const ttl=document.getElementById('title'); ttl.style.opacity=0;
+    setTimeout(()=>{ttl.innerHTML=w.title; ttl.style.opacity=1;},260);
+    [...nav.children].forEach(b=>b.classList.toggle('on',b.dataset.k===key));
+  }
+  const nav=document.getElementById('nav');
+  Object.keys(WORLDS).forEach((k,i)=>{const b=document.createElement('button');
+    b.dataset.k=k; b.textContent=WORLDS[k].name.split('/')[1].trim();
+    if(i===0)b.classList.add('on'); b.onclick=()=>go(k); nav.appendChild(b);});
+
+  function resize(){const w=innerWidth,h=innerHeight;renderer.setSize(w,h,false);
+    camera.aspect=w/h;camera.updateProjectionMatrix();}
+  addEventListener('resize',resize); resize();
+
+  const ease=t=>t<0.5?2*t*t:1-Math.pow(-2*t+2,2)/2;
+  const La=(a,b,e)=>a+(b-a)*e;
+  let t0=performance.now();
+  function tick(){
+    const now=performance.now(), t=(now-t0)*0.001;
+    U.iTime.value=reduce?6.0:t;
+    if(tw<1){ tw=Math.min(1,(now-twT)/(DUR*1000)); const e=ease(tw);
+      for(const key of ['skyTop','skyBot','sun','sunUV','wDeep','wShallow','fog']){
+        for(let i=0;i<from[key].length;i++) cur[key][i]=La(from[key][i],to[key][i],e); }
+      cur.fogD=La(from.fogD,to.fogD,e); cur.exp=La(from.exp,to.exp,e); push();
+    }
+    // gentle camera float
+    camera.position.y=2.4+Math.sin(t*0.4)*0.18;
+    camera.position.x=Math.sin(t*0.12)*0.6;
+    camera.lookAt(0,1.6,-40);
+
+    renderer.clear();
+    renderer.render(skyScene,skyCam);
+    renderer.clearDepth();
+    renderer.render(scene,camera);
+    if(!reduce) requestAnimationFrame(tick);
+  }
+  if(!reduce) requestAnimationFrame(tick);
+  else { renderer.clear();renderer.render(skyScene,skyCam);renderer.clearDepth();renderer.render(scene,camera); }
+})();
+</script>
+</body>
+</html>
